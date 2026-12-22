@@ -137,6 +137,7 @@ impl Decoder {
         self
     }
 
+    /// Set the `lossy_utf8` recovery strategy.
     pub fn lossy_utf8(mut self, invalid_utf8: RecoverStrategy) -> Self {
         self.invalid_utf8 = invalid_utf8;
         self

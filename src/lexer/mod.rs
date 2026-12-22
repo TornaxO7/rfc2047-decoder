@@ -26,7 +26,7 @@ impl Display for ValidationErrors {
         let too_long_encoded_words: String = self
             .too_long_encoded_words
             .iter()
-            .map(|encoded_word| format!("\t\t'{}'\n", encoded_word))
+            .map(|encoded_word| format!("\t\t'{encoded_word}'\n"))
             .collect();
 
         let invalid_utf8: String = self
@@ -91,7 +91,7 @@ pub fn run(
 
             if !err.is_empty() {
                 for e in err {
-                    msg.push_str(&format!("{}\n", e));
+                    msg.push_str(&format!("{e}\n"));
                 }
             }
 

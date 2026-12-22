@@ -55,7 +55,7 @@ impl EncodedWord {
         let encoding = String::from_utf8_lossy(&self.encoding);
         let encoded_text = String::from_utf8_lossy(&self.encoded_text);
 
-        format!("=?{}?{}?{}?=", charset, encoding, encoded_text)
+        format!("=?{charset}?{encoding}?{encoded_text}?=")
     }
 
     pub fn to_utf8_string(&self) -> Result<String, FromUtf8Error> {
@@ -63,6 +63,6 @@ impl EncodedWord {
         let encoding = String::from_utf8(self.encoding.clone())?;
         let encoded_text = String::from_utf8(self.encoded_text.clone())?;
 
-        Ok(format!("=?{}?{}?{}?=", charset, encoding, encoded_text))
+        Ok(format!("=?{charset}?{encoding}?{encoded_text}?="))
     }
 }

@@ -57,6 +57,10 @@ pub struct Decoder {
     /// Determines which strategy should be used, if the parser encounters
     /// encoded words which are longer than allowed in the RFC (it's longer than 75 chars).
     pub too_long_encoded_word: RecoverStrategy,
+
+    /// Determines which strategy should be used, if the parser encounters
+    /// encoded words which includes invalid utf8-characters.
+    pub invalid_utf8: RecoverStrategy,
 }
 
 impl Decoder {
@@ -115,8 +119,7 @@ impl Decoder {
     ///
     /// ```rust
     /// use rfc2047_decoder::{Decoder, RecoverStrategy, Error::{self, Lexer}};
-    /// use rfc2047_decoder::LexerError::ParseEncodedWordTooLongError;
-    /// use rfc2047_decoder::TooLongEncodedWords;
+    /// use rfc2047_decoder::{LexerError, LexerValidationErrors};
     ///
     /// let message = "=?utf-8?B?TG9yZW0gaXBzdW0gZG9sb3Igc2l0IGFtZXQsIGNvbnNlY3RldHVyIGFkaXBpc2NpbmcgZWxpdC4gVXQgaW50ZXJkdW0gcXVhbSBldSBmYWNpbGlzaXMgb3JuYXJlLg==?=";
     /// // `RecoverStrategy::Abort` is the default strategy
@@ -124,16 +127,29 @@ impl Decoder {
     ///
     /// let parsed = decoder.decode(message);
     ///
-    /// assert_eq!(parsed, Err(Lexer(ParseEncodedWordTooLongError(TooLongEncodedWords(vec!["=?utf-8?B?TG9yZW0gaXBzdW0gZG9sb3Igc2l0IGFtZXQsIGNvbnNlY3RldHVyIGFkaXBpc2NpbmcgZWxpdC4gVXQgaW50ZXJkdW0gcXVhbSBldSBmYWNpbGlzaXMgb3JuYXJlLg==?=".to_string()])))));
+    /// assert_eq!(parsed, Err(Lexer(LexerError::ValidationErrors(LexerValidationErrors {
+    ///     too_long_encoded_words: vec!["=?utf-8?B?TG9yZW0gaXBzdW0gZG9sb3Igc2l0IGFtZXQsIGNvbnNlY3RldHVyIGFkaXBpc2NpbmcgZWxpdC4gVXQgaW50ZXJkdW0gcXVhbSBldSBmYWNpbGlzaXMgb3JuYXJlLg==?=".to_string()],
+    ///     ..Default::default()
+    /// }))));
     /// ```
     pub fn too_long_encoded_word_strategy(mut self, strategy: RecoverStrategy) -> Self {
         self.too_long_encoded_word = strategy;
         self
     }
 
+    /// Set the `lossy_utf8` recovery strategy.
+    pub fn lossy_utf8(mut self, invalid_utf8: RecoverStrategy) -> Self {
+        self.invalid_utf8 = invalid_utf8;
+        self
+    }
+
     /// Decodes the given RFC 2047 MIME Message Header encoded string.
     pub fn decode<T: AsRef<[u8]>>(self, encoded_str: T) -> Result<String, Error> {
-        let text_tokens = lexer::run(encoded_str.as_ref(), self.too_long_encoded_word)?;
+        let text_tokens = lexer::run(
+            encoded_str.as_ref(),
+            self.too_long_encoded_word,
+            self.invalid_utf8,
+        )?;
         let parsed_text = parser::run(text_tokens)?;
         let evaluated_string = evaluator::run(parsed_text)?;
 
@@ -145,9 +161,11 @@ impl Default for Decoder {
     /// Returns the decoder with the following default "settings":
     ///
     /// - `too_long_encoded_word`: [RecoverStrategy::Abort]
+    /// - `invalid_utf`: [RecoverStrategy::Abort]
     fn default() -> Self {
         Self {
             too_long_encoded_word: RecoverStrategy::Abort,
+            invalid_utf8: RecoverStrategy::Abort,
         }
     }
 }

@@ -1,6 +1,5 @@
-use std::fmt::Display;
-
 use super::QUESTION_MARK;
+use std::string::FromUtf8Error;
 
 pub const PREFIX: &[u8] = "=?".as_bytes();
 pub const SUFFIX: &[u8] = "?=".as_bytes();
@@ -50,14 +49,20 @@ impl EncodedWord {
 
         bytes
     }
-}
 
-impl Display for EncodedWord {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let charset = String::from_utf8(self.charset.clone()).unwrap();
-        let encoding = String::from_utf8(self.encoding.clone()).unwrap();
-        let encoded_text = String::from_utf8(self.encoded_text.clone()).unwrap();
+    pub fn to_utf8_string_lossy(&self) -> String {
+        let charset = String::from_utf8_lossy(&self.charset);
+        let encoding = String::from_utf8_lossy(&self.encoding);
+        let encoded_text = String::from_utf8_lossy(&self.encoded_text);
 
-        write!(f, "=?{}?{}?{}?=", charset, encoding, encoded_text)
+        format!("=?{}?{}?{}?=", charset, encoding, encoded_text)
+    }
+
+    pub fn to_utf8_string(&self) -> Result<String, FromUtf8Error> {
+        let charset = String::from_utf8(self.charset.clone())?;
+        let encoding = String::from_utf8(self.encoding.clone())?;
+        let encoded_text = String::from_utf8(self.encoded_text.clone())?;
+
+        Ok(format!("=?{}?{}?{}?=", charset, encoding, encoded_text))
     }
 }

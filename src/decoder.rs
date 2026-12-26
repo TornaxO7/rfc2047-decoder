@@ -214,7 +214,7 @@ mod tests {
 
     /// Those are some custom tests
     mod custom_tests {
-        use crate::decode;
+        use crate::{decode, Decoder, RecoverStrategy};
 
         #[test]
         fn clear_empty() {
@@ -307,6 +307,32 @@ mod tests {
             assert_eq!(
                 decode("=?US-ASCII*EN?Q?Keith_Moore?= =?utf-8*de-DE?b?w7Y=?=").unwrap(),
                 "Keith Mooreö"
+            );
+        }
+
+        const TOO_LONG: &str =
+            "=?utf-8?Q?aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?=";
+
+        fn decode_with_skip(message: &str) -> String {
+            Decoder::new()
+                .too_long_encoded_word_strategy(RecoverStrategy::Skip)
+                .decode(message)
+                .unwrap()
+        }
+
+        #[test]
+        fn skip_keeps_whitespace_before_too_long_encoded_word() {
+            assert_eq!(
+                decode_with_skip(&format!("=?utf-8?Q?x?=\r\n {}", TOO_LONG)),
+                format!("x\r\n {}", TOO_LONG)
+            );
+        }
+
+        #[test]
+        fn skip_keeps_whitespace_after_too_long_encoded_word() {
+            assert_eq!(
+                decode_with_skip(&format!("{} =?utf-8?Q?x?= =?utf-8?Q?y?=", TOO_LONG)),
+                format!("{} xy", TOO_LONG)
             );
         }
     }

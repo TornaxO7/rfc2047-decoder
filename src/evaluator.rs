@@ -70,26 +70,53 @@ fn decode_utf8_string(clear_text: ClearText) -> Result<String> {
     Ok(decoded_bytes)
 }
 
-fn decode_parsed_encoded_word(
-    charset: Option<Charset>,
-    encoding: Encoding,
-    encoded_text: Vec<u8>,
-) -> Result<String> {
-    let decoded_bytes = decode_with_encoding(encoding, encoded_text)?;
-    let decoded_str = decode_with_charset(charset, decoded_bytes)?;
-    Ok(decoded_str)
+fn can_join(charset: Option<Charset>) -> bool {
+    charset.is_none_or(Charset::is_ascii_compatible)
 }
 
 pub fn run(parsed_encoded_words: ParsedEncodedWords) -> Result<String> {
-    parsed_encoded_words
-        .into_iter()
-        .map(|parsed_encoded_word| match parsed_encoded_word {
-            ParsedEncodedWord::ClearText(clear_text) => decode_utf8_string(clear_text),
+    let mut decoded = String::new();
+    // Adjacent encoded words with the same charset are decoded together, so a
+    // multi-byte character split across two of them is kept in one piece.
+    // Charsets that are not ASCII compatible (ISO-2022-JP, UTF-7, UTF-16) are
+    // still decoded word by word: ISO-2022-JP words each carry their own escape
+    // sequences, and joining them would turn those into decoding errors.
+    let mut pending: Option<(Option<Charset>, Vec<u8>)> = None;
+
+    for parsed_encoded_word in parsed_encoded_words {
+        match parsed_encoded_word {
+            ParsedEncodedWord::ClearText(clear_text) => {
+                if let Some((charset, bytes)) = pending.take() {
+                    decoded.push_str(&decode_with_charset(charset, bytes)?);
+                }
+                decoded.push_str(&decode_utf8_string(clear_text)?);
+            }
             ParsedEncodedWord::EncodedWord {
                 charset,
                 encoding,
                 encoded_text,
-            } => decode_parsed_encoded_word(charset, encoding, encoded_text),
-        })
-        .collect()
+            } => {
+                let bytes = decode_with_encoding(encoding, encoded_text)?;
+                match &mut pending {
+                    Some((pending_charset, pending_bytes))
+                        if *pending_charset == charset && can_join(charset) =>
+                    {
+                        pending_bytes.extend(bytes);
+                    }
+                    _ => {
+                        if let Some((charset, bytes)) = pending.take() {
+                            decoded.push_str(&decode_with_charset(charset, bytes)?);
+                        }
+                        pending = Some((charset, bytes));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((charset, bytes)) = pending {
+        decoded.push_str(&decode_with_charset(charset, bytes)?);
+    }
+
+    Ok(decoded)
 }

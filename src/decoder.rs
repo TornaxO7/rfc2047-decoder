@@ -301,6 +301,30 @@ mod tests {
         }
 
         #[test]
+        fn multi_byte_char_split_across_encoded_words() {
+            assert_eq!(decode("=?UTF-8?Q?=C3?= =?UTF-8?Q?=A9?=").unwrap(), "é");
+            assert_eq!(decode("=?UTF-8?Q?=C3?==?UTF-8?Q?=A9?=").unwrap(), "é");
+            assert_eq!(
+                decode("=?UTF-8?B?8J+Y?=\r\n =?UTF-8?Q?=80_ok?=").unwrap(),
+                "😀 ok"
+            );
+            assert_eq!(
+                decode("=?Shift_JIS?B?gg==?= =?Shift_JIS?B?oA==?=").unwrap(),
+                "あ"
+            );
+            // Words with different charsets are still decoded on their own.
+            assert_eq!(
+                decode("=?UTF-8?Q?a=C3=A9?= =?ISO-8859-1?Q?=E9?=").unwrap(),
+                "aéé"
+            );
+            // Each ISO-2022-JP word carries its own escape sequences.
+            assert_eq!(
+                decode("=?ISO-2022-JP?B?GyRCJEIbKEI=?= =?ISO-2022-JP?B?GyRCJEIbKEI=?=").unwrap(),
+                "ぢぢ"
+            );
+        }
+
+        #[test]
         fn charset_with_rfc2231_language_tag() {
             assert_eq!(decode("=?UTF-8*en?Q?Gr=C3=BC=C3=9Fe?=").unwrap(), "Grüße");
             assert_eq!(decode("=?ISO-8859-1*fr?B?aOlsbG8=?=").unwrap(), "héllo");

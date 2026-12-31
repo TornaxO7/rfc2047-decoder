@@ -1,61 +1,50 @@
 pub mod encoded_word;
 
-use chumsky::{extra, prelude::*, text::whitespace, Parser};
-use std::{collections::HashSet, fmt::Display};
-use thiserror::Error;
-
 use crate::decoder::RecoverStrategy;
-
-use self::encoded_word::EncodedWord;
+use chumsky::{extra, prelude::*, text::whitespace, Parser};
+use encoded_word::EncodedWord;
+use std::{collections::HashSet, fmt::Display, string::FromUtf8Error};
+use thiserror::Error;
 
 pub const QUESTION_MARK: u8 = b'?';
 const SPACE: u8 = b' ';
 
-/// A helper struct which implements [std::fmt::Display] for `Vec<String>` and
-/// which contains the encoded words which are too long as a `String`.
-///
-/// # Example
-/// ```
-/// use rfc2047_decoder::{self, decode, RecoverStrategy, LexerError};
-///
-/// // the first string and the third string are more than 75 characters, hence
-/// // they are actually invalid encoded words
-/// let message = concat![
-///     "=?utf-8?B?bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb==?=",
-///     "among us",
-///     "=?utf-8?B?aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa==?=",
-/// ];
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ValidationErrors {
+    pub too_long_encoded_words: Vec<String>,
+    pub invalid_utf8: Vec<(String, FromUtf8Error)>,
+}
 
-/// let result = decode(message).unwrap_err();
-/// if let rfc2047_decoder::Error::Lexer(LexerError::ParseEncodedWordTooLongError(invalid_encoded_words)) = result {
-///     assert_eq!(invalid_encoded_words.0[0], "=?utf-8?B?bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb==?=");
-///     assert_eq!(invalid_encoded_words.0[1], "=?utf-8?B?aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa==?=");
-/// } else {
-///     assert!(false);
-/// }
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TooLongEncodedWords(pub Vec<String>);
-
-impl TooLongEncodedWords {
-    pub fn new(encoded_words: Vec<String>) -> Self {
-        Self(encoded_words)
+impl ValidationErrors {
+    pub fn is_empty(&self) -> bool {
+        self.too_long_encoded_words.is_empty() && self.invalid_utf8.is_empty()
     }
 }
 
-impl Display for TooLongEncodedWords {
+impl Display for ValidationErrors {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut message = String::new();
+        let too_long_encoded_words: String = self
+            .too_long_encoded_words
+            .iter()
+            .map(|encoded_word| format!("\t\t'{encoded_word}'\n"))
+            .collect();
 
-        if !self.0.is_empty() {
-            message = self.0[0].clone();
+        let invalid_utf8: String = self
+            .invalid_utf8
+            .iter()
+            .map(|(lossy, err)| format!("\t\t'{lossy}': {err:?}\n"))
+            .collect();
 
-            for encoded_word in self.0.iter().skip(1) {
-                message.push_str(&format!(", {}", encoded_word));
-            }
-        }
-
-        f.write_str(&message)
+        write!(
+            f,
+            r#"
+Couldn't decode encoded words:
+    - Too long encoded words:
+        {too_long_encoded_words}
+    - Invalid UTF-8 encoded words:
+        {invalid_utf8}
+"#
+        )
     }
 }
 
@@ -64,8 +53,8 @@ impl Display for TooLongEncodedWords {
 pub enum Error {
     #[error("cannot parse bytes into tokens: {0}")]
     ParseBytesError(String),
-    #[error("Cannot parse the following encoded words, because they are too long: {0}")]
-    ParseEncodedWordTooLongError(TooLongEncodedWords),
+    #[error("{0}")]
+    ValidationErrors(ValidationErrors),
 }
 
 pub type Tokens = Vec<Token>;
@@ -86,8 +75,15 @@ impl Token {
     }
 }
 
-pub fn run(encoded_bytes: &[u8], strategy: RecoverStrategy) -> Result<Tokens, Error> {
-    let tokens = get_parser(strategy)
+pub fn run(
+    encoded_bytes: &[u8],
+    too_long_encoded_word_recovery: RecoverStrategy,
+    invalid_utf8_recovery: RecoverStrategy,
+) -> Result<Tokens, Error> {
+    let skip_too_long_encoded_word = too_long_encoded_word_recovery == RecoverStrategy::Skip;
+    let skip_invalid_utf8 = invalid_utf8_recovery == RecoverStrategy::Skip;
+
+    let tokens = get_parser(skip_too_long_encoded_word, skip_invalid_utf8)
         .parse(encoded_bytes)
         .into_result()
         .map_err(|err| {
@@ -95,27 +91,38 @@ pub fn run(encoded_bytes: &[u8], strategy: RecoverStrategy) -> Result<Tokens, Er
 
             if !err.is_empty() {
                 for e in err {
-                    msg.push_str(&format!("{}\n", e));
+                    msg.push_str(&format!("{e}\n"));
                 }
             }
 
             Error::ParseBytesError(msg)
         })?;
 
-    validate_tokens(tokens, strategy)
+    let should_too_long_encoded_word_abort =
+        too_long_encoded_word_recovery == RecoverStrategy::Abort;
+    let should_invalid_utf8_recovery_abort = invalid_utf8_recovery == RecoverStrategy::Abort;
+
+    validate_tokens(
+        tokens,
+        should_too_long_encoded_word_abort,
+        should_invalid_utf8_recovery_abort,
+    )
 }
 
 fn get_parser<'src>(
-    strategy: RecoverStrategy,
+    skip_too_long_encoded_word: bool,
+    skip_invalid_utf8: bool,
 ) -> impl Parser<'src, &'src [u8], Tokens, extra::Err<Simple<'src, u8>>> {
     let encoded_words_in_a_row = {
-        let following_encoded_word =
-            whitespace().ignore_then(encoded_word_parser(strategy).rewind());
-        encoded_word_parser(strategy).then_ignore(following_encoded_word)
+        let following_encoded_word = whitespace().ignore_then(
+            encoded_word_parser(skip_too_long_encoded_word, skip_invalid_utf8).rewind(),
+        );
+        encoded_word_parser(skip_too_long_encoded_word, skip_invalid_utf8)
+            .then_ignore(following_encoded_word)
     };
 
-    let single_encoded_word = encoded_word_parser(strategy);
-    let single_clear_text = clear_text_parser(strategy);
+    let single_encoded_word = encoded_word_parser(skip_too_long_encoded_word, skip_invalid_utf8);
+    let single_clear_text = clear_text_parser(skip_too_long_encoded_word, skip_invalid_utf8);
 
     encoded_words_in_a_row
         .or(single_encoded_word)
@@ -125,11 +132,12 @@ fn get_parser<'src>(
 }
 
 fn clear_text_parser<'src>(
-    skip_encoded_word_length: RecoverStrategy,
+    skip_encoded_word_length: bool,
+    skip_invalid_utf8: bool,
 ) -> impl Parser<'src, &'src [u8], Token, extra::Err<Simple<'src, u8>>> {
     any()
         .and_is(
-            encoded_word_parser(skip_encoded_word_length)
+            encoded_word_parser(skip_encoded_word_length, skip_invalid_utf8)
                 .rewind()
                 .ignored()
                 .or(end())
@@ -147,12 +155,15 @@ fn clear_text_parser<'src>(
 }
 
 fn encoded_word_parser<'src>(
-    skip_encoded_word_length: RecoverStrategy,
+    skip_encoded_word_length: bool,
+    skip_invalid_utf8: bool,
 ) -> impl Parser<'src, &'src [u8], Token, extra::Err<Simple<'src, u8>>> {
     let convert_to_token = move |encoded_word: EncodedWord| {
-        if encoded_word.len() > encoded_word::MAX_LENGTH
-            && skip_encoded_word_length == RecoverStrategy::Skip
-        {
+        let should_skip_too_long_encoded_word =
+            encoded_word.len() > encoded_word::MAX_LENGTH && skip_encoded_word_length;
+        let should_skip_invalid_utf8 = encoded_word.to_utf8_string().is_err() && skip_invalid_utf8;
+
+        if should_skip_too_long_encoded_word || should_skip_invalid_utf8 {
             Token::ClearText(encoded_word.get_bytes(true))
         } else {
             Token::EncodedWord(encoded_word)
@@ -184,46 +195,68 @@ fn get_especials() -> HashSet<u8> {
     "()<>@,;:/[]?.=".bytes().collect()
 }
 
-fn validate_tokens(tokens: Tokens, strategy: RecoverStrategy) -> Result<Tokens, Error> {
-    if let Some(too_long_encoded_words) = get_too_long_encoded_words(&tokens, strategy) {
-        return Err(Error::ParseEncodedWordTooLongError(too_long_encoded_words));
-    }
+fn validate_tokens(
+    mut tokens: Tokens,
+    should_too_long_encoded_word_abort: bool,
+    should_invalid_utf8_recovery_abort: bool,
+) -> Result<Tokens, Error> {
+    let mut validation_errors = ValidationErrors::default();
 
-    Ok(tokens)
-}
-
-fn get_too_long_encoded_words(
-    tokens: &Tokens,
-    strategy: RecoverStrategy,
-) -> Option<TooLongEncodedWords> {
-    let mut too_long_encoded_words: Vec<String> = Vec::new();
-
-    for token in tokens.iter() {
+    for token in tokens.iter_mut() {
         if let Token::EncodedWord(encoded_word) = token {
-            if token.len() > encoded_word::MAX_LENGTH && strategy == RecoverStrategy::Abort {
-                too_long_encoded_words.push(encoded_word.to_string());
+            let utf8_checked_encoded_word = match encoded_word.to_utf8_string() {
+                Ok(utf8_checked) => utf8_checked,
+                Err(err) => {
+                    let lossy = encoded_word.to_utf8_string_lossy();
+
+                    if should_invalid_utf8_recovery_abort {
+                        validation_errors.invalid_utf8.push((lossy, err));
+                        continue;
+                    } else {
+                        encoded_word.charset = String::from_utf8_lossy(&encoded_word.charset)
+                            .as_bytes()
+                            .to_vec();
+                        encoded_word.encoded_text =
+                            String::from_utf8_lossy(&encoded_word.encoded_text)
+                                .as_bytes()
+                                .to_vec();
+                        encoded_word.encoding = String::from_utf8_lossy(&encoded_word.encoding)
+                            .as_bytes()
+                            .to_vec();
+
+                        debug_assert_eq!(lossy, encoded_word.to_utf8_string().unwrap());
+                        lossy
+                    }
+                }
+            };
+
+            if should_too_long_encoded_word_abort && token.len() > encoded_word::MAX_LENGTH {
+                validation_errors
+                    .too_long_encoded_words
+                    .push(utf8_checked_encoded_word);
+                continue;
             }
         }
     }
 
-    if too_long_encoded_words.is_empty() {
-        None
+    if validation_errors.is_empty() {
+        Ok(tokens)
     } else {
-        Some(TooLongEncodedWords::new(too_long_encoded_words))
+        Err(Error::ValidationErrors(validation_errors))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{
-        lexer::{encoded_word::EncodedWord, get_parser, run, Error, Token, TooLongEncodedWords},
+        lexer::{encoded_word::EncodedWord, get_parser, run, Error, Token, ValidationErrors},
         RecoverStrategy,
     };
     use chumsky::Parser;
 
     #[test]
     fn encoded_word() {
-        let parser = get_parser(RecoverStrategy::Abort);
+        let parser = get_parser(false, false);
         let message = "=?ISO-8859-1?Q?Yeet?=".as_bytes();
 
         let parsed = parser.parse(message).unwrap();
@@ -240,7 +273,7 @@ mod tests {
 
     #[test]
     fn clear_text() {
-        let parser = get_parser(RecoverStrategy::Abort);
+        let parser = get_parser(false, false);
         let message = "I use Arch by the way".as_bytes();
 
         let parsed = parser.parse(message).unwrap();
@@ -257,7 +290,7 @@ mod tests {
     // https://datatracker.ietf.org/doc/html/rfc2047#section-8
     #[test]
     fn encoded_from_1() {
-        let parser = get_parser(RecoverStrategy::Abort);
+        let parser = get_parser(false, false);
         let message = "=?ISO-8859-1?Q?a?=".as_bytes();
 
         let parsed = parser.parse(message).unwrap();
@@ -275,7 +308,7 @@ mod tests {
     // see encoded_from_1
     #[test]
     fn encoded_from_2() {
-        let parser = get_parser(RecoverStrategy::Abort);
+        let parser = get_parser(false, false);
         let message = "=?ISO-8859-1?Q?a?= b".as_bytes();
 
         let parsed = parser.parse(message).unwrap();
@@ -296,7 +329,7 @@ mod tests {
     // see encoded_from_1
     #[test]
     fn encoded_from_3() {
-        let parser = get_parser(RecoverStrategy::Abort);
+        let parser = get_parser(false, false);
         let message = "=?ISO-8859-1?Q?a?= =?ISO-8859-1?Q?b?=".as_bytes();
 
         let parsed = parser.parse(message).unwrap();
@@ -322,7 +355,7 @@ mod tests {
     /// See: https://datatracker.ietf.org/doc/html/rfc2047#section-8
     #[test]
     fn multiple_encoded_words() {
-        let parser = get_parser(RecoverStrategy::Abort);
+        let parser = get_parser(false, false);
         let message = "=?ISO-8859-1?Q?a?= =?ISO-8859-1?Q?b?= =?ISO-8859-1?Q?c?=".as_bytes();
 
         let parsed = parser.parse(message).unwrap();
@@ -351,7 +384,7 @@ mod tests {
 
     #[test]
     fn ignore_mutiple_spaces_between_encoded_words() {
-        let parser = get_parser(RecoverStrategy::Abort);
+        let parser = get_parser(false, false);
         let message =
             "=?ISO-8859-1?Q?a?=                               =?ISO-8859-1?Q?b?=".as_bytes();
 
@@ -383,26 +416,50 @@ mod tests {
         let message =
             "=?ISO-8859-1?Q?aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?="
                 .as_bytes();
-        let parsed = run(message, RecoverStrategy::Abort);
+        let parsed = run(message, RecoverStrategy::Abort, RecoverStrategy::Abort);
 
         assert_eq!(
             parsed,
-            Err(Error::ParseEncodedWordTooLongError(
-                TooLongEncodedWords::new(vec![EncodedWord {
+            Err(Error::ValidationErrors(ValidationErrors {
+                too_long_encoded_words: vec![EncodedWord {
                     charset: "ISO-8859-1".as_bytes().to_vec(),
                     encoding: "Q".as_bytes().to_vec(),
                     encoded_text: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                         .as_bytes()
-                        .to_vec()
+                        .to_vec(),
                 }
-                .to_string()])
-            ))
+                .to_utf8_string()
+                .unwrap()],
+                invalid_utf8: vec![]
+            }))
+        );
+    }
+
+    #[test]
+    fn non_utf8_bytes() {
+        let mut input = b"=?utf-8?Q?".to_vec();
+        input.push(0xff);
+        input.extend([b'a'; 63]);
+        input.extend(b"?=");
+
+        let result = run(&input, RecoverStrategy::Abort, RecoverStrategy::Abort);
+
+        let err = result.unwrap_err();
+        let Error::ValidationErrors(errors) = err else {
+            panic!();
+        };
+
+        assert!(errors.too_long_encoded_words.is_empty());
+        assert_eq!(errors.invalid_utf8.len(), 1);
+        assert_eq!(
+            errors.invalid_utf8[0].0,
+            "=?utf-8?Q?�aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?="
         );
     }
 
     #[test]
     fn encoded_word_has_especials() {
-        let parser = get_parser(RecoverStrategy::Abort);
+        let parser = get_parser(false, false);
         let message = "=?ISO-8859-1(?Q?a?=".as_bytes();
         let parsed = parser.parse(message).unwrap();
 

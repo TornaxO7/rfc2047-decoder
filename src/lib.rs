@@ -16,7 +16,7 @@ mod lexer;
 mod parser;
 
 pub use evaluator::Error as EvaluatorError;
-pub use lexer::{Error as LexerError, TooLongEncodedWords};
+pub use lexer::{Error as LexerError, ValidationErrors as LexerValidationErrors};
 pub use parser::Error as ParserError;
 
 /// Decodes the given RFC 2047 MIME Message Header encoded string

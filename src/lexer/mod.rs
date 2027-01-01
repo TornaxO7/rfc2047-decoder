@@ -109,9 +109,12 @@ fn get_parser<'src>(
     strategy: RecoverStrategy,
 ) -> impl Parser<'src, &'src [u8], Tokens, extra::Err<Simple<'src, u8>>> {
     let encoded_words_in_a_row = {
-        let following_encoded_word =
-            whitespace().ignore_then(encoded_word_parser(strategy).rewind());
-        encoded_word_parser(strategy).then_ignore(following_encoded_word)
+        // Whitespace is only dropped between two real encoded words. With
+        // `RecoverStrategy::Skip` a too long one is clear text and keeps it.
+        let encoded_word =
+            || encoded_word_parser(strategy).filter(|token| matches!(token, Token::EncodedWord(_)));
+        let following_encoded_word = whitespace().ignore_then(encoded_word().rewind());
+        encoded_word().then_ignore(following_encoded_word)
     };
 
     let single_encoded_word = encoded_word_parser(strategy);

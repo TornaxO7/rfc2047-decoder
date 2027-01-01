@@ -214,7 +214,7 @@ mod tests {
 
     /// Those are some custom tests
     mod custom_tests {
-        use crate::{decode, Decoder, RecoverStrategy};
+        use crate::decode;
 
         #[test]
         fn clear_empty() {
@@ -310,30 +310,39 @@ mod tests {
             );
         }
 
-        const TOO_LONG: &str =
-            "=?utf-8?Q?aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?=";
+        mod dont_skip_whitespace_with_too_long_encoded_word {
+            use crate::{Decoder, RecoverStrategy};
 
-        fn decode_with_skip(message: &str) -> String {
-            Decoder::new()
-                .too_long_encoded_word_strategy(RecoverStrategy::Skip)
-                .decode(message)
-                .unwrap()
-        }
+            fn too_long_encoded_word() -> String {
+                format!("=?utf-8?Q?{}?=", "a".repeat(70))
+            }
 
-        #[test]
-        fn skip_keeps_whitespace_before_too_long_encoded_word() {
-            assert_eq!(
-                decode_with_skip(&format!("=?utf-8?Q?x?=\r\n {}", TOO_LONG)),
-                format!("x\r\n {}", TOO_LONG)
-            );
-        }
+            fn decode_with_skip(message: &str) -> String {
+                Decoder::new()
+                    .too_long_encoded_word_strategy(RecoverStrategy::Skip)
+                    .decode(message)
+                    .unwrap()
+            }
 
-        #[test]
-        fn skip_keeps_whitespace_after_too_long_encoded_word() {
-            assert_eq!(
-                decode_with_skip(&format!("{} =?utf-8?Q?x?= =?utf-8?Q?y?=", TOO_LONG)),
-                format!("{} xy", TOO_LONG)
-            );
+            #[test]
+            fn before_too_long_encoded_word() {
+                let too_long = too_long_encoded_word();
+
+                assert_eq!(
+                    decode_with_skip(&format!("=?utf-8?Q?x?=\r\n {}", too_long)),
+                    format!("x\r\n {}", too_long)
+                );
+            }
+
+            #[test]
+            fn after_too_long_encoded_word() {
+                let too_long = too_long_encoded_word();
+
+                assert_eq!(
+                    decode_with_skip(&format!("{} =?utf-8?Q?x?= =?utf-8?Q?y?=", too_long)),
+                    format!("{} xy", too_long)
+                );
+            }
         }
     }
 }
